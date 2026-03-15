@@ -1,0 +1,995 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Jungle Drift - Free HTML5 Game</title>
+  <meta name="description" content="Play Jungle Drift - Swipe once to change gravity and drift through winding jungle pathways endlessly.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#0d1a0d">
+  <link rel="canonical" href="https://balinti.github.io/jungle-drift/">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Jungle Drift - Free HTML5 Game">
+  <meta property="og:description" content="Swipe once to change gravity and drift through winding jungle pathways endlessly. Build scrape multiplier, cash out at fruit gates!">
+  <meta property="og:url" content="https://balinti.github.io/jungle-drift/">
+  <meta property="og:image" content="https://balinti.github.io/jungle-drift/og.png">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Jungle Drift - Free HTML5 Game">
+  <meta name="twitter:description" content="Swipe once to change gravity and drift through winding jungle pathways endlessly.">
+  <meta name="twitter:image" content="https://balinti.github.io/jungle-drift/og.png">
+
+  <!-- AdSense -->
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+
+  <!-- JSON-LD -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "VideoGame",
+    "name": "Jungle Drift",
+    "description": "Swipe once to change gravity and drift through winding jungle pathways endlessly. Build scrape multiplier, cash out at fruit gates!",
+    "url": "https://balinti.github.io/jungle-drift/",
+    "genre": "Hyper-casual",
+    "playMode": "SinglePlayer",
+    "applicationCategory": "Game",
+    "operatingSystem": "Any",
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+  }
+  </script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%;
+      background: #050d05;
+      display: flex; align-items: center; justify-content: center;
+      overflow: hidden;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      touch-action: none;
+    }
+    #wrap {
+      position: relative;
+      width: min(420px, 100vw);
+      height: min(750px, 100svh);
+      background: #0a1a0a;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 0 60px #00ff5555;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      image-rendering: pixelated;
+    }
+    #mute {
+      position: absolute;
+      top: 10px; right: 12px;
+      width: 36px; height: 36px;
+      background: rgba(0,0,0,0.55);
+      border: 1px solid #2a4a2a;
+      border-radius: 8px;
+      cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 18px;
+      color: #aaffaa;
+      z-index: 10;
+      user-select: none;
+    }
+    #challengeBanner {
+      display: none;
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      background: linear-gradient(90deg,#1a3a00,#2a5a10);
+      color: #aaff66;
+      font-size: 13px;
+      text-align: center;
+      padding: 6px 8px;
+      z-index: 20;
+      font-weight: 600;
+      border-bottom: 1px solid #4a8a20;
+    }
+  </style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <div id="mute">🔊</div>
+  <div id="challengeBanner"></div>
+</div>
+
+<script>
+(function(){
+'use strict';
+
+// ─── AUDIO ───────────────────────────────────────────────────────────────────
+let audioCtx = null, muted = false;
+const muteBtn = document.getElementById('mute');
+muteBtn.addEventListener('click', e => {
+  e.stopPropagation();
+  muted = !muted;
+  muteBtn.textContent = muted ? '🔇' : '🔊';
+});
+function getAudioCtx() {
+  if (!audioCtx) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch(e){}
+  }
+  return audioCtx;
+}
+function playTone(freq, type='sine', dur=0.06, vol=0.18, detune=0) {
+  if (muted) return;
+  const ctx = getAudioCtx(); if (!ctx) return;
+  try {
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = type; o.frequency.value = freq; o.detune.value = detune;
+    g.gain.setValueAtTime(vol, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + dur);
+    o.connect(g); g.connect(ctx.destination);
+    o.start(); o.stop(ctx.currentTime + dur);
+  } catch(e) {}
+}
+function playFlip()    { playTone(320, 'triangle', 0.08, 0.22); }
+function playGate()    { playTone(600, 'sine', 0.12, 0.25); playTone(900,'sine',0.08,0.18); }
+function playScrape()  { playTone(80 + Math.random()*40, 'sawtooth', 0.04, 0.1); }
+function playDeath()   { playTone(150,'sawtooth',0.3,0.3); playTone(80,'sawtooth',0.5,0.25); }
+
+// ─── CANVAS SETUP ────────────────────────────────────────────────────────────
+const canvas = document.getElementById('c');
+const ctx2 = canvas.getContext('2d');
+const wrap  = document.getElementById('wrap');
+let W, H, dpr;
+
+function resize() {
+  const r = wrap.getBoundingClientRect();
+  dpr = Math.min(window.devicePixelRatio || 1, 3);
+  W = r.width; H = r.height;
+  canvas.width  = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  ctx2.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+resize();
+window.addEventListener('resize', () => { resize(); });
+
+// ─── CHALLENGE BANNER ────────────────────────────────────────────────────────
+const banner = document.getElementById('challengeBanner');
+const urlParams = new URLSearchParams(location.search);
+const challengeScore = parseInt(urlParams.get('score') || '0', 10);
+if (challengeScore > 0) {
+  banner.style.display = 'block';
+  banner.textContent = `🏆 Can you beat ${challengeScore.toLocaleString()}? A friend challenged you!`;
+}
+
+// ─── LOCALSTORAGE ────────────────────────────────────────────────────────────
+const LS_KEY = 'jungleDrift_best';
+let best = parseInt(localStorage.getItem(LS_KEY) || '0', 10);
+function saveBest(s) { if (s > best) { best = s; localStorage.setItem(LS_KEY, s); } }
+
+// ─── CONSTANTS ───────────────────────────────────────────────────────────────
+const TUNNEL_BASE_W  = 180;   // base tunnel half-width (inner clearance total)
+const TUNNEL_MIN_W   = 80;
+const CLAMP_W        = 70;    // vine clamp width
+const PLAYER_R       = 11;
+const GRAVITY_FORCE  = 1400;  // px/s²  (inertial flip)
+const MAX_VY         = 620;
+const SCROLL_SPEED_0 = 220;   // px/s at start
+const SCROLL_ACCEL   = 6;     // px/s per second
+const SCROLL_MAX     = 700;
+const BEND_INTERVAL  = 480;   // px between bends
+const CLAMP_INTERVAL = 800;   // px between vine clamps
+const GATE_INTERVAL  = 550;   // px between fruit gates
+const SCRAPE_ZONE    = 22;    // px from wall to count as scrape
+const SCRAPE_BUILD   = 0.55;  // mult per second while scraping
+const SCRAPE_DECAY   = 0.25;  // mult per second while not scraping
+const MULT_MAX       = 12;
+const MULT_CASHOUT   = 0.72;  // mult * this after cashout
+const GATE_POINTS    = 80;
+const PART_MAX       = 600;
+const GHOST_LOOKAHEAD= 320;   // px ahead for ghost guide
+
+// ─── STATE ───────────────────────────────────────────────────────────────────
+let state = 'start';  // 'start' | 'playing' | 'gameover'
+let scrollX, vy, py, gravDir, scrollSpeed;
+let score, dist, fruitCount, maxScrape;
+let scrapeActive, scrapeMult;
+let hue;
+let shakeT, shakeMag;
+let freezeT;
+let vignetteT;
+let particles;
+let tunnelSegs;   // [{x, cx, w, type}]  type: 'normal'|'clamp'|'gate'
+let gateHits;
+let deathStat;
+let lastTime;
+
+function initGame() {
+  scrollX    = 0;
+  py         = H / 2;
+  vy         = 0;
+  gravDir    = 1;  // 1=down, -1=up
+  scrollSpeed= SCROLL_SPEED_0;
+  score      = 0;
+  dist       = 0;
+  fruitCount = 0;
+  maxScrape  = 1;
+  scrapeActive = false;
+  scrapeMult   = 1;
+  hue        = 110;
+  shakeT     = 0; shakeMag = 0;
+  freezeT    = 0;
+  vignetteT  = 0;
+  particles  = [];
+  tunnelSegs = [];
+  gateHits   = new Set();
+  deathStat  = null;
+
+  // Generate initial segments
+  generateAhead(0);
+}
+
+// ─── TUNNEL GENERATION ───────────────────────────────────────────────────────
+let nextBendX    = BEND_INTERVAL;
+let nextClampX   = CLAMP_INTERVAL * 0.7;
+let nextGateX    = GATE_INTERVAL;
+let bendCenterY  = 0; // relative to H/2
+let tunnelWidth  = TUNNEL_BASE_W;
+let pendingNarrow = false;
+
+function resetGen() {
+  nextBendX   = BEND_INTERVAL;
+  nextClampX  = CLAMP_INTERVAL * 0.7;
+  nextGateX   = GATE_INTERVAL;
+  bendCenterY = 0;
+  tunnelWidth = TUNNEL_BASE_W;
+  pendingNarrow = false;
+}
+
+function generateAhead(fromX) {
+  // Fill segments up to fromX + W*2
+  const targetX = fromX + W * 2.5;
+  const segW = 8;
+
+  // Find current last seg x
+  let lastX = tunnelSegs.length > 0 ? tunnelSegs[tunnelSegs.length-1].x : 0;
+
+  while (lastX < targetX) {
+    lastX += segW;
+    const absX = lastX; // world x
+
+    // Bend
+    let isBend = false;
+    if (absX > nextBendX) {
+      // new bend target
+      const range = H * 0.32;
+      bendCenterY = (Math.random() * 2 - 1) * range;
+      nextBendX = absX + BEND_INTERVAL + Math.random() * 200;
+      tunnelWidth = TUNNEL_BASE_W + Math.sin(absX * 0.004) * 30;
+      isBend = true;
+    }
+
+    // Smoothly interpolate center toward bendCenterY
+    const centerY = H/2 + bendCenterY;
+
+    // Clamp event
+    let type = 'normal';
+    let w = tunnelWidth;
+    if (absX > nextClampX && absX < nextClampX + 180) {
+      type = 'clamp';
+      w = CLAMP_W;
+      if (absX >= nextClampX + 180) nextClampX = absX + CLAMP_INTERVAL + Math.random()*300;
+    } else if (absX >= nextClampX + 180 && pendingNarrow) {
+      pendingNarrow = false;
+    }
+    if (absX === Math.floor(nextClampX) || (absX > nextClampX && absX < nextClampX+segW)) {
+      pendingNarrow = true;
+    }
+
+    // Gate
+    if (type === 'normal' && absX > nextGateX && absX < nextGateX + segW*2) {
+      type = 'gate';
+      nextGateX = absX + GATE_INTERVAL + Math.random()*200;
+    }
+
+    // Pulse width
+    const breathe = Math.sin(absX * 0.018) * 18;
+    if (type === 'normal') w = tunnelWidth + breathe;
+    w = Math.max(w, TUNNEL_MIN_W);
+
+    tunnelSegs.push({ x: absX, cy: centerY, w, type });
+  }
+}
+
+function getSegAt(wx) {
+  // Find segment closest to world x
+  if (tunnelSegs.length === 0) return null;
+  // Binary search approximation
+  const segW = 8;
+  let idx = Math.round((wx - tunnelSegs[0].x) / segW);
+  idx = Math.max(0, Math.min(tunnelSegs.length-1, idx));
+  return tunnelSegs[idx] || tunnelSegs[tunnelSegs.length-1];
+}
+
+// ─── PARTICLES ───────────────────────────────────────────────────────────────
+function spawnParticle(x, y, vx, vy2, life, size, color, type='circle') {
+  if (particles.length >= PART_MAX) particles.shift();
+  particles.push({ x, y, vx, vy: vy2, life, maxLife: life, size, color, type });
+}
+
+function spawnSparks(x, y, dir, count=6) {
+  for (let i=0; i<count; i++) {
+    const angle = (dir === 1 ? -Math.PI : 0) + (Math.random()-0.5) * Math.PI;
+    const spd = 60 + Math.random()*120;
+    spawnParticle(x, y, Math.cos(angle)*spd, Math.sin(angle)*spd,
+      0.25 + Math.random()*0.2, 2+Math.random()*3,
+      `hsl(${40+Math.random()*40},100%,${60+Math.random()*30}%)`);
+  }
+}
+
+function spawnGateBurst(x, y, count=18) {
+  for (let i=0; i<count; i++) {
+    const angle = (i/count)*Math.PI*2;
+    const spd = 80 + Math.random()*100;
+    spawnParticle(x, y, Math.cos(angle)*spd, Math.sin(angle)*spd,
+      0.35 + Math.random()*0.25, 3+Math.random()*4,
+      `hsl(${90+Math.random()*80},100%,${55+Math.random()*30}%)`);
+  }
+}
+
+function spawnTrail(x, y) {
+  spawnParticle(x, y, (Math.random()-0.5)*20, (Math.random()-0.5)*20,
+    0.18+Math.random()*0.12, 4+Math.random()*4,
+    `hsl(${hue},80%,60%,0.7)`);
+}
+
+function spawnSpeedLines(count=3) {
+  for (let i=0; i<count; i++) {
+    const y2 = Math.random()*H;
+    spawnParticle(W*0.9, y2, -(400+Math.random()*300), 0,
+      0.12, 1, `hsl(${hue},60%,70%,0.5)`, 'line');
+  }
+}
+
+// ─── DRAW HELPERS ────────────────────────────────────────────────────────────
+function drawRoundRect(x, y, w, h, r, fill, stroke) {
+  ctx2.beginPath();
+  ctx2.roundRect(x, y, w, h, r);
+  if (fill) { ctx2.fillStyle = fill; ctx2.fill(); }
+  if (stroke) { ctx2.strokeStyle = stroke; ctx2.stroke(); }
+}
+
+function drawText(txt, x, y, size, color, align='center', shadow) {
+  ctx2.font = `${size}px 'Segoe UI', system-ui, sans-serif`;
+  ctx2.textAlign = align;
+  ctx2.textBaseline = 'middle';
+  if (shadow) {
+    ctx2.shadowColor = shadow; ctx2.shadowBlur = 12;
+  }
+  ctx2.fillStyle = color;
+  ctx2.fillText(txt, x, y);
+  ctx2.shadowBlur = 0;
+}
+
+// ─── UPDATE ───────────────────────────────────────────────────────────────────
+function update(dt) {
+  if (state !== 'playing') return;
+  if (freezeT > 0) { freezeT -= dt; return; }
+
+  // Scroll
+  scrollSpeed = Math.min(SCROLL_MAX, scrollSpeed + SCROLL_ACCEL * dt);
+  const dx = scrollSpeed * dt;
+  scrollX += dx;
+  dist    += dx;
+
+  // Physics
+  vy += gravDir * GRAVITY_FORCE * dt;
+  vy = Math.max(-MAX_VY, Math.min(MAX_VY, vy));
+  py += vy * dt;
+
+  // Generate tunnel ahead
+  generateAhead(scrollX);
+
+  // Remove old segs
+  while (tunnelSegs.length > 0 && tunnelSegs[0].x < scrollX - W*0.5) {
+    tunnelSegs.shift();
+  }
+
+  // Get tunnel at player x
+  const playerWorldX = scrollX + W * 0.28;
+  const seg = getSegAt(playerWorldX);
+  let collide = false;
+  let scraping = false;
+  let gateHit = false;
+
+  if (seg) {
+    const topWall    = seg.cy - seg.w/2;
+    const botWall    = seg.cy + seg.w/2;
+
+    // Collision
+    if (py - PLAYER_R < topWall || py + PLAYER_R > botWall) {
+      collide = true;
+    }
+
+    // Scrape zone
+    const distTop = (py - PLAYER_R) - topWall;
+    const distBot = botWall - (py + PLAYER_R);
+    if (!collide && (distTop < SCRAPE_ZONE || distBot < SCRAPE_ZONE)) {
+      scraping = true;
+      const wallX = W * 0.28;
+      const wallY = distTop < distBot ? topWall : botWall;
+      if (Math.random() < 0.4) spawnSparks(wallX, wallY, distTop < distBot ? -1 : 1, 2);
+      if (Math.random() < 0.25) playScrape();
+    }
+
+    // Gate cashout
+    if (seg.type === 'gate') {
+      const gateKey = Math.round(seg.x / 8);
+      if (!gateHits.has(gateKey)) {
+        gateHits.add(gateKey);
+        const pts = Math.round(GATE_POINTS * scrapeMult);
+        score += pts;
+        fruitCount++;
+        scrapeMult *= MULT_CASHOUT;
+        scrapeMult = Math.max(1, scrapeMult);
+        gateHit = true;
+        spawnGateBurst(W*0.28, py);
+        playGate();
+        shakeT = 0.08; shakeMag = 3;
+      }
+    }
+  }
+
+  // Scrape multiplier
+  if (scraping && !collide) {
+    scrapeMult = Math.min(MULT_MAX, scrapeMult + SCRAPE_BUILD * dt);
+    scrapeActive = true;
+  } else {
+    scrapeActive = false;
+    if (!gateHit) scrapeMult = Math.max(1, scrapeMult - SCRAPE_DECAY * dt);
+  }
+  maxScrape = Math.max(maxScrape, scrapeMult);
+
+  // Score from distance
+  score = Math.round(dist * 0.12 + fruitCount * GATE_POINTS);
+
+  // Clamp py
+  if (py < 0) { py = 0; vy = 0; }
+  if (py > H) { py = H; vy = 0; }
+
+  // Death
+  if (collide) {
+    deathStat = { score, best: Math.max(best, score), maxScrape, fruitCount, dist: Math.round(dist) };
+    saveBest(score);
+    playDeath();
+    freezeT = 0.1;
+    vignetteT = 0.6;
+    shakeT = 0.35; shakeMag = 10;
+    setTimeout(() => { state = 'gameover'; }, 120);
+    state = 'dying';
+    return;
+  }
+
+  // Shake decay
+  if (shakeT > 0) shakeT -= dt;
+  if (vignetteT > 0) vignetteT -= dt;
+
+  hue = (hue + 8 * dt) % 360;
+
+  // Particles
+  spawnTrail(W * 0.28, py);
+  if (scrollSpeed > 350 && Math.random() < 0.3) spawnSpeedLines();
+
+  // Update particles
+  for (let i = particles.length-1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.life -= dt;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+// ─── DRAW ────────────────────────────────────────────────────────────────────
+function draw() {
+  ctx2.clearRect(0, 0, W, H);
+
+  // BG gradient
+  const bg = ctx2.createLinearGradient(0,0,0,H);
+  bg.addColorStop(0, '#050d05');
+  bg.addColorStop(1, '#0a1a0a');
+  ctx2.fillStyle = bg;
+  ctx2.fillRect(0, 0, W, H);
+
+  if (state === 'start') { drawStart(); return; }
+  if (state === 'gameover') { drawGameOver(); return; }
+
+  // Shake
+  let sx=0, sy=0;
+  if (shakeT > 0) {
+    sx = (Math.random()-0.5)*shakeMag*2;
+    sy = (Math.random()-0.5)*shakeMag*2;
+  }
+  ctx2.save();
+  ctx2.translate(sx, sy);
+
+  drawTunnel();
+  drawParticles();
+  drawPlayer();
+  drawHUD();
+
+  ctx2.restore();
+
+  // Vignette flash
+  if (vignetteT > 0) {
+    const alpha = Math.min(0.55, vignetteT * 0.9);
+    const vg = ctx2.createRadialGradient(W/2,H/2,H*0.2, W/2,H/2,H*0.75);
+    vg.addColorStop(0, `rgba(200,0,0,0)`);
+    vg.addColorStop(1, `rgba(200,0,0,${alpha})`);
+    ctx2.fillStyle = vg;
+    ctx2.fillRect(0,0,W,H);
+  }
+}
+
+function drawTunnel() {
+  if (tunnelSegs.length === 0) return;
+  const playerScreenX = W * 0.28;
+
+  // Draw ghost guide (faint ahead path)
+  ctx2.beginPath();
+  let first = true;
+  for (const seg of tunnelSegs) {
+    const sx = seg.x - scrollX;
+    if (sx < 0 || sx > W + 40) continue;
+    const aheadDist = sx - playerScreenX;
+    if (aheadDist > GHOST_LOOKAHEAD || aheadDist < -40) continue;
+    const ghostAlpha = 0.07 + 0.06 * Math.max(0,(GHOST_LOOKAHEAD - aheadDist)/GHOST_LOOKAHEAD);
+    if (first) { ctx2.moveTo(sx, seg.cy); first=false; }
+    else ctx2.lineTo(sx, seg.cy);
+  }
+  ctx2.strokeStyle = `rgba(100,255,80,0.12)`;
+  ctx2.lineWidth = 2;
+  ctx2.stroke();
+
+  // Draw top and bottom walls
+  for (const seg of tunnelSegs) {
+    const sx = seg.x - scrollX;
+    if (sx < -20 || sx > W + 20) continue;
+
+    const topY  = seg.cy - seg.w/2;
+    const botY  = seg.cy + seg.w/2;
+    const segW2 = 10;
+
+    // Top wall fill
+    ctx2.fillStyle = '#0c200c';
+    ctx2.fillRect(sx - segW2/2, 0, segW2, topY);
+
+    // Bottom wall fill
+    ctx2.fillStyle = '#0c200c';
+    ctx2.fillRect(sx - segW2/2, botY, segW2, H - botY);
+
+    // Top wall edge glow
+    let edgeColor;
+    if (seg.type === 'clamp') {
+      edgeColor = `hsl(30, 100%, 55%)`;
+    } else if (seg.type === 'gate') {
+      edgeColor = `hsl(${hue+40}, 100%, 60%)`;
+    } else {
+      edgeColor = `hsl(${hue}, 80%, 50%)`;
+    }
+    ctx2.fillStyle = edgeColor;
+    ctx2.fillRect(sx - segW2/2, topY - 2, segW2, 4);
+    ctx2.fillRect(sx - segW2/2, botY - 2, segW2, 4);
+
+    // Gate visual
+    if (seg.type === 'gate') {
+      // fruit icon
+      const gx = sx;
+      const gy = seg.cy;
+      ctx2.beginPath();
+      ctx2.arc(gx, gy, 10, 0, Math.PI*2);
+      const gateGrad = ctx2.createRadialGradient(gx,gy,0,gx,gy,10);
+      gateGrad.addColorStop(0, `hsl(${hue+40},100%,75%)`);
+      gateGrad.addColorStop(1, `hsl(${hue+80},100%,40%)`);
+      ctx2.fillStyle = gateGrad;
+      ctx2.fill();
+      // glow
+      ctx2.shadowColor = `hsl(${hue+60},100%,70%)`;
+      ctx2.shadowBlur = 15;
+      ctx2.fill();
+      ctx2.shadowBlur = 0;
+
+      // vertical line through gate
+      ctx2.beginPath();
+      ctx2.moveTo(gx, topY + 4);
+      ctx2.lineTo(gx, botY - 4);
+      ctx2.strokeStyle = `hsl(${hue+40},100%,60%,0.4)`;
+      ctx2.lineWidth = 2;
+      ctx2.stroke();
+    }
+
+    // Clamp vines
+    if (seg.type === 'clamp') {
+      ctx2.fillStyle = '#1a3a0a';
+      ctx2.fillRect(sx - segW2/2, topY - 16, segW2, 16);
+      ctx2.fillRect(sx - segW2/2, botY, segW2, 16);
+      // vine texture
+      ctx2.strokeStyle = '#2a6010';
+      ctx2.lineWidth = 1;
+      ctx2.beginPath();
+      ctx2.moveTo(sx-2, topY-16); ctx2.lineTo(sx-2, topY);
+      ctx2.moveTo(sx+2, topY-16); ctx2.lineTo(sx+2, topY);
+      ctx2.moveTo(sx-2, botY); ctx2.lineTo(sx-2, botY+16);
+      ctx2.moveTo(sx+2, botY); ctx2.lineTo(sx+2, botY+16);
+      ctx2.stroke();
+    }
+  }
+
+  // Continuous wall from segs (smooth outline)
+  // Top wall path
+  ctx2.beginPath();
+  let drawn = false;
+  for (const seg of tunnelSegs) {
+    const sx = seg.x - scrollX;
+    if (sx < -16 || sx > W+16) continue;
+    const ty = seg.cy - seg.w/2;
+    if (!drawn) { ctx2.moveTo(sx, ty); drawn=true; }
+    else ctx2.lineTo(sx, ty);
+  }
+  ctx2.strokeStyle = `hsl(${hue},90%,55%)`;
+  ctx2.lineWidth = 2.5;
+  ctx2.shadowColor = `hsl(${hue},100%,60%)`;
+  ctx2.shadowBlur = 8;
+  ctx2.stroke();
+  ctx2.shadowBlur = 0;
+
+  // Bottom wall path
+  ctx2.beginPath();
+  drawn = false;
+  for (const seg of tunnelSegs) {
+    const sx = seg.x - scrollX;
+    if (sx < -16 || sx > W+16) continue;
+    const by = seg.cy + seg.w/2;
+    if (!drawn) { ctx2.moveTo(sx, by); drawn=true; }
+    else ctx2.lineTo(sx, by);
+  }
+  ctx2.strokeStyle = `hsl(${hue},90%,55%)`;
+  ctx2.lineWidth = 2.5;
+  ctx2.shadowColor = `hsl(${hue},100%,60%)`;
+  ctx2.shadowBlur = 8;
+  ctx2.stroke();
+  ctx2.shadowBlur = 0;
+}
+
+function drawPlayer() {
+  const px2 = W * 0.28;
+  const r = PLAYER_R;
+
+  // Trail glow
+  const grad = ctx2.createRadialGradient(px2, py, 0, px2, py, r*2.5);
+  grad.addColorStop(0, `hsl(${hue},100%,75%)`);
+  grad.addColorStop(0.4, `hsl(${hue},90%,55%,0.6)`);
+  grad.addColorStop(1, `hsla(0,0%,0%,0)`);
+  ctx2.fillStyle = grad;
+  ctx2.beginPath();
+  ctx2.arc(px2, py, r*2.5, 0, Math.PI*2);
+  ctx2.fill();
+
+  // Body
+  ctx2.beginPath();
+  ctx2.arc(px2, py, r, 0, Math.PI*2);
+  const bodyGrad = ctx2.createRadialGradient(px2-3, py-3, 1, px2, py, r);
+  bodyGrad.addColorStop(0, `hsl(${hue},100%,90%)`);
+  bodyGrad.addColorStop(0.5, `hsl(${hue},100%,60%)`);
+  bodyGrad.addColorStop(1, `hsl(${hue+30},90%,35%)`);
+  ctx2.fillStyle = bodyGrad;
+  ctx2.shadowColor = `hsl(${hue},100%,65%)`;
+  ctx2.shadowBlur = 16;
+  ctx2.fill();
+  ctx2.shadowBlur = 0;
+
+  // Gravity indicator
+  const arrY = py + (gravDir > 0 ? r+4 : -(r+4));
+  const arrDir = gravDir;
+  ctx2.beginPath();
+  ctx2.moveTo(px2, py + arrDir*(r+1));
+  ctx2.lineTo(px2-4, py + arrDir*(r+8));
+  ctx2.lineTo(px2+4, py + arrDir*(r+8));
+  ctx2.closePath();
+  ctx2.fillStyle = `hsl(${hue},100%,80%,0.7)`;
+  ctx2.fill();
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    const alpha = p.life / p.maxLife;
+    ctx2.globalAlpha = alpha;
+    if (p.type === 'line') {
+      ctx2.beginPath();
+      ctx2.moveTo(p.x, p.y);
+      ctx2.lineTo(p.x + 30, p.y);
+      ctx2.strokeStyle = p.color;
+      ctx2.lineWidth = p.size;
+      ctx2.stroke();
+    } else {
+      ctx2.beginPath();
+      ctx2.arc(p.x, p.y, p.size * alpha + 0.5, 0, Math.PI*2);
+      ctx2.fillStyle = p.color;
+      ctx2.fill();
+    }
+  }
+  ctx2.globalAlpha = 1;
+}
+
+function drawHUD() {
+  // Score
+  drawText(`${score}`, W/2, 28, 26, '#ffffff', 'center', `hsl(${hue},100%,60%)`);
+
+  // Best
+  drawText(`BEST ${best}`, W/2, 52, 13, '#88aa88', 'center');
+
+  // Multiplier
+  const multColor = scrapeMult > 3 ? `hsl(${hue+40},100%,65%)` : scrapeMult > 1.5 ? '#aaff66' : '#558855';
+  const multAlpha = scrapeActive ? 1 : 0.7;
+  ctx2.globalAlpha = multAlpha;
+  drawText(`×${scrapeMult.toFixed(1)}`, W - 14, 30, 22, multColor, 'right', multColor);
+  ctx2.globalAlpha = 1;
+
+  // Scrape bar
+  const barW = 60, barH = 6;
+  const barX = W - 14 - barW, barY = 44;
+  ctx2.fillStyle = '#1a2a1a';
+  ctx2.beginPath(); ctx2.roundRect(barX, barY, barW, barH, 3); ctx2.fill();
+  const fill = Math.min(1, (scrapeMult-1)/(MULT_MAX-1));
+  if (fill > 0) {
+    const barFill = ctx2.createLinearGradient(barX, 0, barX+barW, 0);
+    barFill.addColorStop(0, '#22aa22');
+    barFill.addColorStop(1, `hsl(${hue},100%,55%)`);
+    ctx2.fillStyle = barFill;
+    ctx2.beginPath(); ctx2.roundRect(barX, barY, barW*fill, barH, 3); ctx2.fill();
+    if (scrapeActive) {
+      ctx2.shadowColor = '#44ff44'; ctx2.shadowBlur = 6;
+      ctx2.fill(); ctx2.shadowBlur = 0;
+    }
+  }
+
+  // Distance
+  drawText(`${Math.round(dist)}m`, 14, 30, 14, '#558855', 'left');
+
+  // Fruit count
+  if (fruitCount > 0) {
+    drawText(`🍈×${fruitCount}`, 14, 50, 13, '#aaff66', 'left');
+  }
+
+  // Speed lines overlay if fast
+  if (scrollSpeed > 500) {
+    const lineAlpha = Math.min(0.18, (scrollSpeed-500)/500*0.2);
+    ctx2.globalAlpha = lineAlpha;
+    for (let i=0; i<6; i++) {
+      const ly = (i/6)*H + (scrollX*0.1 % (H/6));
+      ctx2.beginPath();
+      ctx2.moveTo(0, ly); ctx2.lineTo(W, ly + 3);
+      ctx2.strokeStyle = `hsl(${hue},60%,70%)`;
+      ctx2.lineWidth = 1;
+      ctx2.stroke();
+    }
+    ctx2.globalAlpha = 1;
+  }
+}
+
+function drawStart() {
+  // Animated BG
+  const t = performance.now() * 0.001;
+
+  // Floating vines
+  for (let i=0; i<8; i++) {
+    const x = (i/8)*W + Math.sin(t*0.5+i)*15;
+    const h2 = 80 + Math.sin(t*0.3+i*1.2)*30;
+    const alpha = 0.08 + Math.abs(Math.sin(t*0.4+i))*0.06;
+    ctx2.globalAlpha = alpha;
+    ctx2.beginPath();
+    ctx2.moveTo(x, 0);
+    ctx2.quadraticCurveTo(x + 30, H*0.4, x, H);
+    ctx2.strokeStyle = `hsl(${100+i*8},80%,40%)`;
+    ctx2.lineWidth = 12;
+    ctx2.stroke();
+  }
+  ctx2.globalAlpha = 1;
+
+  // Title
+  ctx2.font = 'bold 44px Segoe UI, system-ui';
+  ctx2.textAlign = 'center'; ctx2.textBaseline = 'middle';
+  ctx2.shadowColor = `hsl(${(t*30)%360},100%,60%)`; ctx2.shadowBlur = 20;
+  ctx2.fillStyle = `hsl(${(t*30)%360},100%,70%)`;
+  ctx2.fillText('JUNGLE', W/2, H*0.25);
+  ctx2.fillStyle = `hsl(${(t*30+60)%360},100%,70%)`;
+  ctx2.fillText('DRIFT', W/2, H*0.25 + 48);
+  ctx2.shadowBlur = 0;
+
+  // Seed pod preview
+  const px2 = W/2 + Math.sin(t*1.8)*20;
+  const py2 = H*0.47 + Math.sin(t*2.3)*12;
+  const r2 = PLAYER_R;
+  const preHue = (t*30)%360;
+  ctx2.beginPath(); ctx2.arc(px2, py2, r2*2.5, 0, Math.PI*2);
+  const g2 = ctx2.createRadialGradient(px2,py2,0,px2,py2,r2*2.5);
+  g2.addColorStop(0,`hsl(${preHue},100%,75%)`); g2.addColorStop(1,'transparent');
+  ctx2.fillStyle = g2; ctx2.fill();
+  ctx2.beginPath(); ctx2.arc(px2, py2, r2, 0, Math.PI*2);
+  ctx2.fillStyle = `hsl(${preHue},100%,65%)`;
+  ctx2.shadowColor = `hsl(${preHue},100%,65%)`; ctx2.shadowBlur = 14;
+  ctx2.fill(); ctx2.shadowBlur = 0;
+
+  // Best score
+  if (best > 0) {
+    drawText(`BEST  ${best.toLocaleString()}`, W/2, H*0.57, 17, '#88cc66', 'center', '#44aa22');
+  }
+
+  // How-to
+  const lines = [
+    'Tap to flip gravity.',
+    'Drift with momentum.',
+    'Scrape walls → build ×Mult.',
+    'Pass fruit gates to cash out!'
+  ];
+  lines.forEach((l,i) => {
+    drawText(l, W/2, H*0.64 + i*22, 13, i===0?'#aaffaa':'#668866', 'center');
+  });
+
+  // Tap to start pulsing
+  const pulse = 0.7 + 0.3*Math.sin(t*3);
+  ctx2.globalAlpha = pulse;
+  drawText('TAP TO START', W/2, H*0.84, 20, '#44ff88', 'center', '#00cc44');
+  ctx2.globalAlpha = 1;
+
+  // Challenge banner info
+  if (challengeScore > 0) {
+    drawText(`Beat ${challengeScore.toLocaleString()} to win!`, W/2, H*0.91, 14, '#ffcc44', 'center');
+  }
+}
+
+function drawGameOver() {
+  const s = deathStat || { score, best: Math.max(best,score), maxScrape, fruitCount, dist:Math.round(dist) };
+
+  // Overlay
+  ctx2.fillStyle = 'rgba(0,0,0,0.78)';
+  ctx2.fillRect(0,0,W,H);
+
+  const cy = H/2;
+  const boxW = W*0.82, boxH = 320;
+  const bx = (W-boxW)/2, by = cy - boxH/2;
+
+  // Box
+  const boxGrad = ctx2.createLinearGradient(bx,by,bx,by+boxH);
+  boxGrad.addColorStop(0,'#0c200c'); boxGrad.addColorStop(1,'#081408');
+  drawRoundRect(bx, by, boxW, boxH, 16, boxGrad, `hsl(${hue},80%,40%)`);
+  ctx2.lineWidth = 2;
+
+  // GAME OVER title
+  ctx2.font = 'bold 30px Segoe UI'; ctx2.textAlign='center'; ctx2.textBaseline='middle';
+  ctx2.shadowColor='#ff4444'; ctx2.shadowBlur=18;
+  ctx2.fillStyle='#ff6666';
+  ctx2.fillText('GAME OVER', W/2, by+38);
+  ctx2.shadowBlur=0;
+
+  // Stats
+  const stats = [
+    ['Score', s.score.toLocaleString()],
+    ['Best',  s.best.toLocaleString()],
+    ['Max ×Mult', `×${s.maxScrape.toFixed(1)}`],
+    ['Fruit Gates', s.fruitCount],
+    ['Distance', `${s.dist}m`],
+  ];
+  stats.forEach(([label,val],i) => {
+    const y2 = by + 76 + i*38;
+    drawText(label, bx + boxW*0.38, y2, 13, '#558855', 'right');
+    drawText(String(val), bx + boxW*0.44, y2, 15, i===0?'#aaffaa':'#88cc66', 'left');
+  });
+
+  // New best
+  if (s.score >= s.best && s.score > 0) {
+    ctx2.font = 'bold 14px Segoe UI'; ctx2.textAlign='center'; ctx2.textBaseline='middle';
+    ctx2.shadowColor='#ffdd00'; ctx2.shadowBlur=10;
+    ctx2.fillStyle='#ffee44';
+    ctx2.fillText('★ NEW BEST ★', W/2, by + boxH - 68);
+    ctx2.shadowBlur=0;
+  }
+
+  // Retry button
+  const btnY = by + boxH + 20;
+  drawRoundRect(W/2-70, btnY, 140, 42, 10,
+    `hsl(${hue},70%,25%)`, `hsl(${hue},90%,50%)`);
+  ctx2.lineWidth = 2;
+  drawText('TAP TO RETRY', W/2, btnY+21, 14, '#aaffaa', 'center', `hsl(${hue},80%,60%)`);
+
+  // Share button
+  const shareY = btnY + 54;
+  drawRoundRect(W/2-70, shareY, 140, 38, 10,
+    '#1a2a0a', '#448844');
+  ctx2.lineWidth = 1;
+  drawText('CHALLENGE FRIEND', W/2, shareY+19, 12, '#88cc66', 'center');
+}
+
+// ─── INPUT ───────────────────────────────────────────────────────────────────
+function handleTap(ex, ey) {
+  if (state === 'start') {
+    getAudioCtx(); // unlock audio
+    state = 'playing';
+    initGame();
+    resetGen();
+    return;
+  }
+  if (state === 'gameover' || state === 'dying') {
+    // Check share button area
+    const s = deathStat || {};
+    const cy = H/2;
+    const boxW = W*0.82, boxH = 320;
+    const by = cy - boxH/2;
+    const shareY = by + boxH + 20 + 54;
+    if (ey > shareY && ey < shareY+38 && ex > W/2-70 && ex < W/2+70) {
+      shareScore(s.score || score);
+      return;
+    }
+    if (state === 'gameover') {
+      state = 'start';
+    }
+    return;
+  }
+  if (state === 'playing') {
+    gravDir *= -1;
+    playFlip();
+    // Small trail burst
+    for (let i=0;i<4;i++) {
+      spawnParticle(W*0.28, py,
+        (Math.random()-0.5)*60, (Math.random()-0.5)*60,
+        0.2, 3, `hsl(${hue},80%,70%)`);
+    }
+  }
+}
+
+function shareScore(sc) {
+  const url = `${location.origin}${location.pathname}?score=${sc}`;
+  const text = `I scored ${sc.toLocaleString()} in Jungle Drift! Can you beat me?`;
+  if (navigator.share) {
+    navigator.share({ title:'Jungle Drift', text, url }).catch(()=>{});
+  } else {
+    navigator.clipboard.writeText(url).then(()=>{
+      alert('Challenge link copied!');
+    }).catch(()=>{
+      prompt('Copy this link:', url);
+    });
+  }
+}
+
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  const r = canvas.getBoundingClientRect();
+  handleTap(e.clientX - r.left, e.clientY - r.top);
+}, { passive: false });
+
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'Enter') {
+    e.preventDefault();
+    const r = canvas.getBoundingClientRect();
+    handleTap(W/2, H/2);
+  }
+});
+
+// ─── MAIN LOOP ────────────────────────────────────────────────────────────────
+lastTime = performance.now();
+
+function loop(ts) {
+  const dt = Math.min((ts - lastTime) * 0.001, 0.033);
+  lastTime = ts;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
